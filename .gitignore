@@ -1,1 +1,32 @@
 taskflow/
+
+# everything under exp/ that can be regenerated from the patches + scripts
+exp/build/
+exp/variants/
+
+# compiled binaries and debug info
+*.o
+*.out
+*.dSYM/
+a.out
+# repro binaries built next to their .cpp sources
+exp/releases/repro/*/*
+!exp/releases/repro/*/*.cpp
+
+# claude code local config
+.claude/
+
+# python / editor / macos junk
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+*.swp
+
+# secrets - never commit
+.env
+exp/.env
+*.key
+
+# python venv
+exp/.venv/

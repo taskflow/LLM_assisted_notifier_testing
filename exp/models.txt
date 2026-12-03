@@ -1,0 +1,14 @@
+# One model per line: <label> <command template>
+# {PROMPT} is replaced with the path to a file holding the prompt text.
+# The command must write the model's reply to stdout.
+#
+# Fill these in once you have keys, and pin exact model IDs - "gpt" and
+# "gemini" are not reproducible identifiers for a paper.
+#
+# Examples (uncomment and adjust):
+# claude   llm -m claude-opus-5 < {PROMPT}
+# gpt      llm -m <exact-gpt-model-id> < {PROMPT}
+# gemini   llm -m <exact-gemini-model-id> < {PROMPT}
+claude  exp/.venv/bin/python exp/bin/call_claude.py {PROMPT}
+gpt     exp/.venv/bin/python exp/bin/call_openai.py {PROMPT}
+qwen    exp/.venv/bin/python exp/bin/call_ollama.py --model qwen2.5-coder:14b {PROMPT}

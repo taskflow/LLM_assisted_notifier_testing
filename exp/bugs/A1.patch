@@ -1,0 +1,11 @@
+--- a/taskflow/core/atomic_notifier.hpp
++++ b/taskflow/core/atomic_notifier.hpp
+@@ -155,7 +155,7 @@
+ inline void AtomicNotifier::prepare_wait(size_t w) noexcept {
+   auto prev = _state.fetch_add(WAITER_INC, std::memory_order_relaxed);
+   _waiters[w].epoch = (prev >> EPOCH_SHIFT);
+-  std::atomic_thread_fence(std::memory_order_seq_cst);
++  std::atomic_thread_fence(std::memory_order_relaxed);
+ }
+ 
+ inline void AtomicNotifier::cancel_wait(size_t) noexcept {

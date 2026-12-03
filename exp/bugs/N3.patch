@@ -1,0 +1,11 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -524,7 +524,7 @@
+           _unpark(w);
+         }
+       }
+-    } while(N > 0);
++    } while(false);
+ 
+     //if(n >= _waiters.size()) {
+     //  notify_all();

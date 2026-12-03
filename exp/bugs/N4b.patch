@@ -1,0 +1,11 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -312,7 +312,7 @@
+         continue;
+       }
+       // We've already been notified.
+-      if (int64_t((state & EPOCH_MASK) - epoch) > 0) {
++      if (int64_t((state & EPOCH_MASK) - epoch) >= 0) {
+         return;
+       }
+       // Remove this thread from prewait counter and add it to the waiter stack.

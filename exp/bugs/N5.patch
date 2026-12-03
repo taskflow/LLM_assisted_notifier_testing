@@ -1,0 +1,16 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -556,11 +556,8 @@
+   // 1. kNotSignaled (this) -> in-stack -> kWaiting (this) -> wait
+   // 2. kNotSignaled (this) -> in-stack -> kSignaled -> unwait
+   void _park(Waiter* w) {
+-    unsigned target = Waiter::kNotSignaled;
+-    if(w->state.compare_exchange_strong(target, Waiter::kWaiting, std::memory_order_relaxed
+-                                                                , std::memory_order_relaxed)) {
+-      w->state.wait(Waiter::kWaiting, std::memory_order_relaxed);
+-    }
++    w->state.store(Waiter::kWaiting, std::memory_order_relaxed);
++    w->state.wait(Waiter::kWaiting, std::memory_order_relaxed);
+     //std::unique_lock<std::mutex> lock(w->mu);
+     //while (w->state != Waiter::kSignaled) {
+     //  w->state = Waiter::kWaiting;

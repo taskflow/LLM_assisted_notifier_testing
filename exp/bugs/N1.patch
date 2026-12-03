@@ -1,0 +1,11 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -211,7 +211,7 @@
+   */
+   void prepare_wait(size_t wid) {
+     _waiters[wid].epoch = _state.fetch_add(PREWAITER_INC, std::memory_order_relaxed);
+-    std::atomic_thread_fence(std::memory_order_seq_cst);
++    std::atomic_thread_fence(std::memory_order_relaxed);
+   }
+ 
+   /**

@@ -1,0 +1,8 @@
+{
+  "template": "2c_1",
+  "variant": "N4",
+  "notifier": "NonblockingNotifier",
+  "prompt_sha256": "f494ff1beed70d353c286fa7bc432f5de74a0d1db69bb8eed8c402de0e943dd9",
+  "source_sha256": "d12f54e61eb601dbe866a9f4cd7587d87cfc6cdc8b951bcc691ef0784edc8f55",
+  "source_path": "exp/variants/N4/taskflow/core/nonblocking_notifier.hpp"
+}

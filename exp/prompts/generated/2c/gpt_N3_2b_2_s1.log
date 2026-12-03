@@ -1,0 +1,28 @@
+harness: 5 of 5 earlier runs passed (no failure reported)
+harness: this run: exit code 0
+--- test output ---
+ROUND 1
+ROUND 2
+ROUND 3
+ROUND 4
+ROUND 5
+ROUND 6
+ROUND 7
+ROUND 8
+ROUND 9
+ROUND 10
+ROUND 11
+ROUND 12
+[... 19787 lines omitted ...]
+ROUND 19800
+ROUND 19801
+ROUND 19802
+ROUND 19803
+ROUND 19804
+ROUND 19805
+ROUND 19806
+ROUND 19807
+ROUND 19808
+ROUND 19809
+ROUND 19810
+ROUND 19811

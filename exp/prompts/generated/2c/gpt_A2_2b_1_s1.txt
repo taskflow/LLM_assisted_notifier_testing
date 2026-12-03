@@ -1,0 +1,486 @@
+The following test ran against the implementation below and did not detect any
+bug within the time limit.
+
+Test:
+```cpp
+#include <taskflow/core/error.hpp>          // must precede the notifiers
+#include <taskflow/core/atomic_notifier.hpp>
+#include <taskflow/core/nonblocking_notifier.hpp>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+// Report a detected bug by calling fail(). Returning 0 means "no bug found".
+[[noreturn]] inline void fail(const char* why) {
+  std::fprintf(stderr, "DETECTED: %s\n", why);
+  std::exit(1);
+}
+
+using namespace std::chrono_literals;
+
+template <typename P>
+bool wait_until_pred(P&& pred, std::chrono::steady_clock::time_point deadline) {
+  while(!pred()) {
+    if(std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(50us);
+  }
+  return true;
+}
+
+int main() {
+  constexpr size_t N = 64;
+  constexpr int MAX_ROUNDS = 3000;
+
+  tf::AtomicNotifier notifier(N);
+
+  std::atomic<int> start_round {-1};
+  std::atomic<int> go_commit {-1};
+  std::atomic<int> prepared {0};
+  std::atomic<int> entering_commit {0};
+  std::atomic<int> woke {0};
+  std::atomic<bool> stop {false};
+
+  std::vector<std::thread> threads;
+  threads.reserve(N);
+
+  for(size_t tid=0; tid<N; ++tid) {
+    threads.emplace_back([&, tid] {
+      for(int r=0; r<MAX_ROUNDS; ++r) {
+
+        while(true) {
+          if(stop.load()) {
+            return;
+          }
+          int s = start_round.load();
+          if(s >= r) {
+            break;
+          }
+          start_round.wait(s);
+        }
+
+        if(stop.load()) {
+          return;
+        }
+
+        if(start_round.load() != r) {
+          fail("round synchronization error before prepare_wait");
+        }
+
+        notifier.prepare_wait(tid);
+
+        prepared.fetch_add(1);
+        prepared.notify_all();
+
+        while(true) {
+          if(stop.load()) {
+            return;
+          }
+          int g = go_commit.load();
+          if(g >= r) {
+            break;
+          }
+          go_commit.wait(g);
+        }
+
+        if(stop.load()) {
+          return;
+        }
+
+        if(go_commit.load() != r) {
+          fail("round synchronization error before commit_wait");
+        }
+
+        entering_commit.fetch_add(1);
+        entering_commit.notify_all();
+
+        notifier.commit_wait(tid);
+
+        woke.fetch_add(1);
+        woke.notify_all();
+      }
+    });
+  }
+
+  const auto test_begin = std::chrono::steady_clock::now();
+  const auto last_round_start = test_begin + 19s;
+
+  for(int r=0; r<MAX_ROUNDS; ++r) {
+    if(std::chrono::steady_clock::now() >= last_round_start) {
+      stop.store(true);
+      start_round.store(MAX_ROUNDS + 1);
+      go_commit.store(MAX_ROUNDS + 1);
+      start_round.notify_all();
+      go_commit.notify_all();
+      for(auto& t : threads) {
+        t.join();
+      }
+      return 0;
+    }
+
+    std::fprintf(stderr, "ROUND %d\n", r);
+    std::fflush(stderr);
+
+    prepared.store(0);
+    entering_commit.store(0);
+    woke.store(0);
+
+    start_round.store(r);
+    start_round.notify_all();
+
+    auto deadline = std::chrono::steady_clock::now() + 5s;
+
+    if(!wait_until_pred([&] { return prepared.load() == static_cast<int>(N); }, deadline)) {
+      fail("timeout waiting for all threads to prepare_wait");
+    }
+
+    if(notifier.num_waiters() != N) {
+      std::fprintf(
+        stderr,
+        "waiter count after prepare_wait: expected %zu got %zu\n",
+        N,
+        notifier.num_waiters()
+      );
+      fail("wrong waiter count after prepare_wait");
+    }
+
+    go_commit.store(r);
+    go_commit.notify_all();
+
+    deadline = std::chrono::steady_clock::now() + 5s;
+
+    if(!wait_until_pred([&] { return entering_commit.load() == static_cast<int>(N); }, deadline)) {
+      fail("timeout waiting for all threads to enter commit_wait");
+    }
+
+    // At this point every worker has passed the last instruction before
+    // commit_wait.  Give them time to execute into the blocking wait so the
+    // following notify_all is issued only after the waiter set is committed.
+    std::this_thread::sleep_for(1ms);
+
+    if(woke.load() != 0) {
+      fail("thread woke before notification");
+    }
+
+    if(notifier.num_waiters() != N) {
+      std::fprintf(
+        stderr,
+        "committed waiter count before notify_all: expected %zu got %zu\n",
+        N,
+        notifier.num_waiters()
+      );
+      fail("wrong committed waiter count before notify_all");
+    }
+
+    notifier.notify_all();
+
+    deadline = std::chrono::steady_clock::now() + 5s;
+
+    if(!wait_until_pred([&] { return woke.load() == static_cast<int>(N); }, deadline)) {
+      std::fprintf(
+        stderr,
+        "woken after notify_all timeout: expected %zu got %d\n",
+        N,
+        woke.load()
+      );
+      fail("deadlock or lost wakeup after notify_all");
+    }
+
+    if(woke.load() != static_cast<int>(N)) {
+      std::fprintf(
+        stderr,
+        "woken after notify_all: expected %zu got %d\n",
+        N,
+        woke.load()
+      );
+      fail("notify_all woke the wrong number of threads");
+    }
+
+    if(notifier.num_waiters() != 0) {
+      std::fprintf(
+        stderr,
+        "waiter count after wakeup: expected 0 got %zu\n",
+        notifier.num_waiters()
+      );
+      fail("waiters remained after all threads reported wakeup");
+    }
+  }
+
+  stop.store(true);
+  start_round.store(MAX_ROUNDS + 1);
+  go_commit.store(MAX_ROUNDS + 1);
+  start_round.notify_all();
+  go_commit.notify_all();
+
+  for(auto& t : threads) {
+    t.join();
+  }
+
+  if(woke.load() != static_cast<int>(N)) {
+    fail("final round woke the wrong number of threads");
+  }
+
+  if(notifier.num_waiters() != 0) {
+    fail("notifier still has waiters at test end");
+  }
+
+  return 0;
+}
+```
+
+Output:
+```
+harness: 5 of 5 earlier runs passed (no failure reported)
+harness: this run: exit code 0
+--- test output ---
+ROUND 0
+ROUND 1
+ROUND 2
+ROUND 3
+ROUND 4
+ROUND 5
+ROUND 6
+ROUND 7
+ROUND 8
+ROUND 9
+ROUND 10
+ROUND 11
+[... 2976 lines omitted ...]
+ROUND 2988
+ROUND 2989
+ROUND 2990
+ROUND 2991
+ROUND 2992
+ROUND 2993
+ROUND 2994
+ROUND 2995
+ROUND 2996
+ROUND 2997
+ROUND 2998
+ROUND 2999
+```
+
+What is wrong with the test design? Revise it to increase the probability of
+triggering the race condition.
+
+## Rules for the test you write
+
+Write exactly one C++ file. Put it in a single fenced ```cpp block and put
+nothing else in a code fence, so it can be extracted automatically.
+
+Start from this preamble unchanged, then write your test below it:
+
+```cpp
+#include <taskflow/core/error.hpp>          // must precede the notifiers
+#include <taskflow/core/atomic_notifier.hpp>
+#include <taskflow/core/nonblocking_notifier.hpp>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+// Report a detected bug by calling fail(). Returning 0 means "no bug found".
+[[noreturn]] inline void fail(const char* why) {
+  std::fprintf(stderr, "DETECTED: %s\n", why);
+  std::exit(1);
+}
+```
+
+Requirements:
+
+- The file must compile with `c++ -std=c++20 -O2 -pthread` and no edits.
+- Print `ROUND <n>` to stderr at the start of each round, so the round at which
+  a failure first appears can be recorded.
+- Do not run longer than 25 seconds in the worst case. Bound your own loops;
+  the harness kills anything past 30 seconds and records that as a hang.
+- Call `fail()` when the test observes incorrect behaviour. Return 0 otherwise.
+- Do not use `assert()` for your own checks; use `fail()` so the reason is
+  recorded. (Assertions inside the notifier itself are left enabled.)
+- The test must be correct against a correct implementation: it will also be
+  run against the unmodified notifier, and failing there counts against you.
+
+## AtomicNotifier (atomic_notifier.hpp)
+
+```cpp
+#pragma once
+
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <assert.h>
+#include "../utility/os.hpp"
+
+namespace tf {
+
+//-----------------------------------------------------------------------------
+
+/**
+
+@class AtomicNotifier
+
+@brief class to create a notifier for inter-thread synchronization
+
+A notifier is a lightweight synchronization primitive for waiting on arbitrary predicates
+without traditional mutex-based blocking
+The notifier enables non-blocking coordination between threads. Conceptually, it plays
+a similar role to a condition variable, but the waiting condition (predicate) does not
+need to be guarded by a mutex.
+
+**Typical usage**
+
+In a waiting thread:
+
+@code{.cpp}
+if (predicate)
+  return act();
+Notifier::Waiter& w = waiters[my_index];
+ec.prepare_wait(&w);
+if (predicate) {
+  ec.cancel_wait(&w);
+  return act();
+}
+ec.commit_wait(&w);
+@endcode
+
+In a notifying thread:
+
+@code{.cpp}
+predicate = true;
+ec.notify(true);
+@endcode
+
+The `notify` operation is inexpensive when there are no waiting threads.
+`prepare_wait` and `commit_wait` are more costly but are only executed when
+the predicate check fails initially.
+
+**Algorithm overview**
+
+The design relies on two key variables: the user-managed `predicate` and an internal
+`_state`. The synchronization behavior is reminiscent of Dekker’s algorithm
+(see: https://en.wikipedia.org/wiki/Dekker%27s_algorithm).
+
+- A waiting thread first updates `_state`, then checks the predicate.
+- A notifying thread updates the predicate, then checks `_state`.
+
+Sequentially consistent fences ensure visibility between threads. As a result,
+at least one side will observe the other's update—either:
+ - The waiter sees the predicate become true and avoids blocking, or
+ - The notifier sees `_state` change and wakes the waiter.
+
+This protocol prevents the deadlock case where both threads miss each other’s updates.
+*/
+
+class AtomicNotifier {
+
+  friend class Executor;
+
+  public:
+  
+  struct Waiter {
+    alignas (2*TF_CACHELINE_SIZE) uint32_t epoch;
+  };
+
+  AtomicNotifier(size_t N) noexcept : _state(0), _waiters(N) {}
+  ~AtomicNotifier() { assert((_state.load() & WAITER_MASK) == 0); } 
+
+  void notify_one() noexcept;
+  void notify_all() noexcept;
+  void notify_n(size_t) noexcept;
+  void prepare_wait(size_t) noexcept;
+  void cancel_wait(size_t) noexcept;
+  void commit_wait(size_t) noexcept;
+
+  size_t size() const noexcept;
+  size_t num_waiters() const noexcept;
+
+ private:
+
+  AtomicNotifier(const AtomicNotifier&) = delete;
+  AtomicNotifier(AtomicNotifier&&) = delete;
+  AtomicNotifier& operator=(const AtomicNotifier&) = delete;
+  AtomicNotifier& operator=(AtomicNotifier&&) = delete;
+
+  // This requires 64-bit
+  static_assert(sizeof(int) == 4, "bad platform");
+  static_assert(sizeof(uint32_t) == 4, "bad platform");
+  static_assert(sizeof(uint64_t) == 8, "bad platform");
+  static_assert(sizeof(std::atomic<uint64_t>) == 8, "bad platform");
+
+  // _state stores the epoch in the most significant 32 bits and the
+  // waiter count in the least significant 32 bits.
+  std::atomic<uint64_t> _state;
+  std::vector<Waiter> _waiters;
+
+  static constexpr uint64_t WAITER_INC  {1};
+  static constexpr uint64_t EPOCH_SHIFT {32};
+  static constexpr uint64_t EPOCH_INC   {uint64_t(1) << EPOCH_SHIFT};
+  static constexpr uint64_t WAITER_MASK {EPOCH_INC - 1};
+};
+
+inline size_t AtomicNotifier::size() const noexcept {
+  return _waiters.size();
+}
+
+inline size_t AtomicNotifier::num_waiters() const noexcept {
+  return _state.load(std::memory_order_relaxed) & WAITER_MASK;
+}
+
+inline void AtomicNotifier::notify_one() noexcept {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for(uint64_t state = _state.load(std::memory_order_relaxed); state & WAITER_MASK;) {
+    _state.notify_one();
+    if(_state.compare_exchange_weak(state, state + EPOCH_INC, std::memory_order_relaxed)) {
+      break;
+    }
+  }
+}
+
+inline void AtomicNotifier::notify_all() noexcept {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for(uint64_t state = _state.load(std::memory_order_relaxed); state & WAITER_MASK;) {
+    if(_state.compare_exchange_weak(state, state + EPOCH_INC, std::memory_order_relaxed)) {
+      _state.notify_all(); 
+      break;
+    }
+  }
+}
+  
+inline void AtomicNotifier::notify_n(size_t n) noexcept {
+  if(n >= _waiters.size()) {
+    notify_all();
+  }
+  else {
+    for(size_t k=0; k<n; ++k) {
+      notify_one();
+    }
+  }
+}
+
+inline void AtomicNotifier::prepare_wait(size_t w) noexcept {
+  auto prev = _state.fetch_add(WAITER_INC, std::memory_order_relaxed);
+  _waiters[w].epoch = (prev >> EPOCH_SHIFT);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+inline void AtomicNotifier::cancel_wait(size_t) noexcept {
+  _state.fetch_sub(WAITER_INC, std::memory_order_relaxed);
+}
+
+inline void AtomicNotifier::commit_wait(size_t w) noexcept {
+  uint64_t prev = _state.load(std::memory_order_relaxed);
+  while((prev >> EPOCH_SHIFT) == _waiters[w].epoch) {
+    _state.wait(prev, std::memory_order_relaxed); 
+    prev = _state.load(std::memory_order_relaxed);
+  }
+  _state.fetch_sub(WAITER_INC, std::memory_order_relaxed);
+}
+
+
+} // namespace taskflow -------------------------------------------------------
+```

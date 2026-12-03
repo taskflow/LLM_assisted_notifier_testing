@@ -1,0 +1,10 @@
+--- a/taskflow/core/atomic_notifier.hpp
++++ b/taskflow/core/atomic_notifier.hpp
+@@ -168,7 +168,6 @@
+     _state.wait(prev, std::memory_order_relaxed); 
+     prev = _state.load(std::memory_order_relaxed);
+   }
+-  _state.fetch_sub(WAITER_INC, std::memory_order_relaxed);
+ }
+ 
+ 

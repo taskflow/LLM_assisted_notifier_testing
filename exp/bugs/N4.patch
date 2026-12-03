@@ -1,0 +1,11 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -304,7 +304,7 @@
+         (((w->epoch & PREWAITER_MASK) >> PREWAITER_SHIFT) << EPOCH_SHIFT);
+     uint64_t state = _state.load(std::memory_order_seq_cst);
+     for (;;) {
+-      if (int64_t((state & EPOCH_MASK) - epoch) < 0) {
++      if (int64_t((state & EPOCH_MASK) - epoch) > 0) {
+         // The preceding waiter has not decided on its fate. Wait until it
+         // calls either cancel_wait or commit_wait, or is notified.
+         std::this_thread::yield();

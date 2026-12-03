@@ -1,0 +1,11 @@
+--- a/taskflow/core/nonblocking_notifier.hpp
++++ b/taskflow/core/nonblocking_notifier.hpp
+@@ -372,7 +372,7 @@
+       }
+       // Remove this thread from prewait counter.
+       assert((state & PREWAITER_MASK) != 0);
+-      if (_state.compare_exchange_weak(state, state - PREWAITER_INC + EPOCH_INC,
++      if (_state.compare_exchange_weak(state, state - PREWAITER_INC,
+                                        std::memory_order_relaxed)) {
+         return;
+       }

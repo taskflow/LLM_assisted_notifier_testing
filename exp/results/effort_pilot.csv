@@ -1,0 +1,6 @@
+# effort pilot, A4, 2b_1, n=1 per level, claude-opus-5
+# out_tokens: low 2783, medium 10455, high 28625
+# cost/call:  low $0.07, medium $0.26, high $0.72
+test,variant,arch,compiled,detected,outcomes,first_round,false_positive,clean_outcomes
+eff_low_A4,A4,arm64,yes,0/5,pass,-,0/5,pass
+eff_medium_A4,A4,arm64,yes,5/5,fail,1,5/5,deadlock

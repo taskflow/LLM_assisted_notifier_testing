@@ -1,0 +1,15 @@
+# NOT USABLE - see BUG_SPEC.md. TSan reporting is broken on this host:
+# a known data race hangs instead of warning, so 0 cannot be told from a hang.
+variant,warnings,kinds,outcomes
+CLEAN,0,-,pass
+A1,0,-,pass
+A2,0,-,pass
+A3,0,-,pass
+A4,0,-,unkillable
+A5,0,-,pass
+N1,0,-,pass
+N2,0,-,livelock
+N3,0,-,livelock
+N4,0,-,livelock
+N4b,0,-,livelock
+N5,0,-,livelock/pass

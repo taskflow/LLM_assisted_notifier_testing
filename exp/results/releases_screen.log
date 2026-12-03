@@ -1,0 +1,11 @@
+127 ['claude_N2_2b_2_s4', 'REL_v390_NBV2', 'fail', '1.62', '4781', '']
+128 ['claude_N2_2b_2_s4', 'REL_v3110_NBV2', 'fail', '2.08', '8580', '']
+162 ['claude_N3_2b_2_s3', 'REL_v390_NBV2', 'fail', '4.38', '19261', '']
+163 ['claude_N3_2b_2_s3', 'REL_v3110_NBV2', 'fail', '2.74', '1190', '']
+202 ['claude_N4_2b_2_s3', 'REL_v390_NBV2', 'fail', '3.15', '2', '']
+203 ['claude_N4_2b_2_s3', 'REL_v3110_NBV2', 'fail', '3.15', '1', '']
+510 ['gpt_N5_2b_2_s4', 'REL_v360_Notifier', 'compile_fail', '', '', "/Users/snikithasiddavatam/Desktop/LLM_assisted_notifier_testing/exp/tests/gpt_N5_2b_2_s4.cpp:39:40: error: no member named 'STACK_MASK' in 'tf::TfRelCompat'"]
+511 ['gpt_N5_2b_2_s4', 'REL_v370_Notifier', 'compile_fail', '', '', "/Users/snikithasiddavatam/Desktop/LLM_assisted_notifier_testing/exp/tests/gpt_N5_2b_2_s4.cpp:39:40: error: no member named 'STACK_MASK' in 'tf::TfRelCompat'"]
+512 ['gpt_N5_2b_2_s4', 'REL_v390_NBV2', 'compile_fail', '', '', "/Users/snikithasiddavatam/Desktop/LLM_assisted_notifier_testing/exp/tests/gpt_N5_2b_2_s4.cpp:39:40: error: no member named 'STACK_MASK' in 'tf::TfRelCompat'"]
+513 ['gpt_N5_2b_2_s4', 'REL_v3110_NBV2', 'compile_fail', '', '', "/Users/snikithasiddavatam/Desktop/LLM_assisted_notifier_testing/exp/tests/gpt_N5_2b_2_s4.cpp:39:40: error: no member named 'STACK_MASK' in 'tf::TfRelCompat'"]
+done 520

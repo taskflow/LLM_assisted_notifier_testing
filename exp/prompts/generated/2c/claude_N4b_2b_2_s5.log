@@ -1,0 +1,28 @@
+harness: 5 of 5 earlier runs passed (no failure reported)
+harness: this run: exit code 0
+--- test output ---
+config: waiters=16 producers=4 hw=12
+ROUND 1
+ROUND 2
+ROUND 3
+ROUND 4
+ROUND 5
+ROUND 6
+ROUND 7
+ROUND 8
+ROUND 9
+ROUND 10
+ROUND 11
+[... 25 lines omitted ...]
+ROUND 37
+ROUND 38
+ROUND 39
+ROUND 40
+ROUND 41
+ROUND 42
+ROUND 43
+ROUND 44
+ROUND 45
+ROUND 46
+ROUND 47
+no bug found after 47 rounds (14.2s)

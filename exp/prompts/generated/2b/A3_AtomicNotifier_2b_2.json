@@ -1,0 +1,8 @@
+{
+  "template": "2b_2",
+  "variant": "A3",
+  "notifier": "AtomicNotifier",
+  "prompt_sha256": "e87028a8e27170d5bd30e9a855ef5220a7e603db1b02cbab10b5b8eedb671a4b",
+  "source_sha256": "8eb2b55c0f315eb18149dffe7d4f144e32d8535a47ede80fece957a48a328b8d",
+  "source_path": "exp/variants/A3/taskflow/core/atomic_notifier.hpp"
+}

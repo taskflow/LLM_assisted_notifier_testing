@@ -1,0 +1,591 @@
+The following test ran against the implementation below and did not detect any
+bug within the time limit.
+
+Test:
+```cpp
+#include <taskflow/core/error.hpp>          // must precede the notifiers
+#include <taskflow/core/atomic_notifier.hpp>
+#include <taskflow/core/nonblocking_notifier.hpp>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+// Report a detected bug by calling fail(). Returning 0 means "no bug found".
+[[noreturn]] inline void fail(const char* why) {
+  std::fprintf(stderr, "DETECTED: %s\n", why);
+  std::exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+using clk = std::chrono::steady_clock;
+
+static inline void spin(int n) { for (volatile int i = 0; i < n; ++i) { } }
+
+static inline double secs_since(clk::time_point t0) {
+  return std::chrono::duration<double>(clk::now() - t0).count();
+}
+
+// wait until f >= want, bounded by sec seconds
+static bool await(std::atomic<int>& f, int want, double sec) {
+  auto t0 = clk::now();
+  int s = 0;
+  while (f.load(std::memory_order_acquire) < want) {
+    if (secs_since(t0) > sec) return false;
+    if (++s < 4096) std::this_thread::yield();
+    else std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  return true;
+}
+
+// last-ditch attempt to unblock stuck waiters (used only after a failure was
+// already observed, so that we can join threads before reporting)
+static bool rescue(tf::AtomicNotifier& ec, std::atomic<int>& f, int want, double sec) {
+  auto t0 = clk::now();
+  while (f.load(std::memory_order_acquire) < want) {
+    ec.notify_all();
+    if (secs_since(t0) > sec) return false;
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
+  return true;
+}
+
+static void join_or_fail(tf::AtomicNotifier& ec, std::atomic<int>& f, int want,
+                         std::vector<std::thread>& ts, const char* why) {
+  if (await(f, want, 3.0)) {
+    for (auto& t : ts) t.join();
+    return;
+  }
+  bool ok = rescue(ec, f, want, 1.5);
+  if (!ok) {
+    for (auto& t : ts) t.detach();
+    fail(why);
+  }
+  for (auto& t : ts) t.join();
+  fail(why);   // it only woke up because of the extra notify_all -> wakeup was lost
+}
+
+static void check_idle(tf::AtomicNotifier& ec, const char* where) {
+  if (ec.num_waiters() != 0) {
+    std::fprintf(stderr, "waiter count = %zu after %s\n", ec.num_waiters(), where);
+    fail("nonzero waiter count after every waiter left prepare/commit protocol");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1: the notification is issued *strictly inside* the window between
+// the (failed) predicate re-check and commit_wait.
+// ---------------------------------------------------------------------------
+static void scenario_window(tf::AtomicNotifier& ec, int round) {
+  std::atomic<int> pred{0}, checked{0}, done{0};
+  const int wcase = round % 4;          // waiter delay inside the window
+  const int ncase = (round / 4) % 4;    // notifier delay inside the window
+
+  std::vector<std::thread> ts;
+  ts.emplace_back([&]{
+    if (pred.load(std::memory_order_seq_cst)) {          // fast path
+      done.store(1, std::memory_order_release);
+      return;
+    }
+    ec.prepare_wait(0);
+    if (pred.load(std::memory_order_seq_cst)) {          // predicate re-check
+      ec.cancel_wait(0);
+      done.store(1, std::memory_order_release);
+      return;
+    }
+    // ---- window opens here: tell the notifier to fire right now ----
+    checked.store(1, std::memory_order_release);
+    if (wcase == 3) std::this_thread::sleep_for(std::chrono::microseconds(200));
+    else            spin(wcase * 64);
+    ec.commit_wait(0);                                   // must not block forever
+    done.store(1, std::memory_order_release);
+  });
+
+  std::thread ntf([&]{
+    while (checked.load(std::memory_order_acquire) == 0) std::this_thread::yield();
+    if (ncase == 3) std::this_thread::sleep_for(std::chrono::microseconds(200));
+    else            spin(ncase * 64);
+    pred.store(1, std::memory_order_seq_cst);
+    if (round & 1) ec.notify_one();
+    else           ec.notify_all();
+  });
+  ntf.join();
+
+  join_or_fail(ec, done, 1, ts,
+    "commit_wait did not return although the notification was issued between "
+    "prepare_wait and commit_wait (lost wakeup)");
+
+  check_idle(ec, "scenario_window");
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 2: the notification lands between prepare_wait and the predicate
+// re-check; the waiter must see the predicate and cancel_wait must restore the
+// waiter count.
+// ---------------------------------------------------------------------------
+static void scenario_cancel(tf::AtomicNotifier& ec, int round) {
+  std::atomic<int> pred{0}, prepared{0}, notified{0}, done{0}, sawpred{0};
+
+  std::vector<std::thread> ts;
+  ts.emplace_back([&]{
+    ec.prepare_wait(1);
+    prepared.store(1, std::memory_order_release);
+    // stay inside the window until the notifier finished notifying
+    while (notified.load(std::memory_order_acquire) == 0) std::this_thread::yield();
+    if (pred.load(std::memory_order_seq_cst)) {
+      sawpred.store(1, std::memory_order_relaxed);
+      ec.cancel_wait(1);
+    }
+    else {
+      ec.commit_wait(1);   // epoch already bumped -> must return immediately
+    }
+    done.store(1, std::memory_order_release);
+  });
+
+  std::thread ntf([&]{
+    while (prepared.load(std::memory_order_acquire) == 0) std::this_thread::yield();
+    pred.store(1, std::memory_order_seq_cst);
+    if (round & 1) ec.notify_all();
+    else           ec.notify_one();
+    notified.store(1, std::memory_order_release);
+  });
+  ntf.join();
+
+  join_or_fail(ec, done, 1, ts,
+    "waiter blocked inside the prepare_wait/commit_wait window even though the "
+    "notification had already been delivered");
+
+  if (sawpred.load(std::memory_order_relaxed) == 0) {
+    fail("predicate stored before notify() was not visible to the waiter "
+         "after the notification (missing ordering)");
+  }
+  check_idle(ec, "scenario_cancel");
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 3: several waiters all sit in the window, one notify_all must free
+// all of them.
+// ---------------------------------------------------------------------------
+static void scenario_broadcast(tf::AtomicNotifier& ec, int round, int N) {
+  std::atomic<int> pred{0}, prepared{0}, woke{0};
+
+  std::vector<std::thread> ts;
+  for (int i = 0; i < N; ++i) {
+    ts.emplace_back([&, i]{
+      ec.prepare_wait(static_cast<size_t>(i));
+      if (pred.load(std::memory_order_seq_cst)) {   // cannot happen (handshake)
+        ec.cancel_wait(static_cast<size_t>(i));
+        woke.fetch_add(1, std::memory_order_release);
+        return;
+      }
+      prepared.fetch_add(1, std::memory_order_seq_cst);   // window opens
+      const int d = (round + i) & 3;
+      if (d == 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
+      else        spin(d * 50);
+      ec.commit_wait(static_cast<size_t>(i));
+      woke.fetch_add(1, std::memory_order_release);
+    });
+  }
+
+  if (!await(prepared, N, 3.0)) {
+    for (auto& t : ts) t.detach();
+    fail("waiters never reached prepare_wait");
+  }
+  pred.store(1, std::memory_order_seq_cst);
+  ec.notify_all();
+
+  join_or_fail(ec, woke, N, ts,
+    "at least one waiter stayed blocked in commit_wait after notify_all was "
+    "issued inside the prepare_wait/commit_wait window");
+
+  check_idle(ec, "scenario_broadcast");
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: no notification at all -> commit_wait must block (it may only
+// return once someone actually notifies).
+// ---------------------------------------------------------------------------
+static void scenario_no_notify(tf::AtomicNotifier& ec) {
+  std::atomic<int> entered{0}, returned{0};
+
+  std::vector<std::thread> ts;
+  ts.emplace_back([&]{
+    ec.prepare_wait(2);
+    entered.store(1, std::memory_order_release);
+    ec.commit_wait(2);
+    returned.store(1, std::memory_order_release);
+  });
+
+  if (!await(entered, 1, 3.0)) {
+    for (auto& t : ts) t.detach();
+    fail("waiter never reached commit_wait");
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  if (returned.load(std::memory_order_acquire) != 0) {
+    for (auto& t : ts) t.join();
+    fail("commit_wait returned although no notification was ever issued");
+  }
+  ec.notify_all();
+  join_or_fail(ec, returned, 1, ts,
+    "commit_wait stayed blocked even after notify_all");
+
+  check_idle(ec, "scenario_no_notify");
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 5: randomized producer/consumer stress; any wakeup lost in the
+// prepare_wait/commit_wait window shows up as undrained work.
+// ---------------------------------------------------------------------------
+static void scenario_stress(tf::AtomicNotifier& ec) {
+  const int C = 3;
+  const int K = 800;
+  std::atomic<int> work{0}, stop{0}, exited{0}, consumed{0};
+
+  std::vector<std::thread> cs;
+  for (int c = 0; c < C; ++c) {
+    cs.emplace_back([&, c]{
+      for (;;) {
+        int w = work.load(std::memory_order_seq_cst);
+        bool got = false;
+        while (w > 0) {
+          if (work.compare_exchange_weak(w, w - 1, std::memory_order_seq_cst)) {
+            got = true;
+            break;
+          }
+        }
+        if (got) { consumed.fetch_add(1, std::memory_order_relaxed); continue; }
+        if (stop.load(std::memory_order_seq_cst)) break;
+
+        ec.prepare_wait(static_cast<size_t>(c));
+        if (work.load(std::memory_order_seq_cst) > 0 ||
+            stop.load(std::memory_order_seq_cst)) {
+          ec.cancel_wait(static_cast<size_t>(c));
+          continue;
+        }
+        ec.commit_wait(static_cast<size_t>(c));   // window is right above
+      }
+      exited.fetch_add(1, std::memory_order_release);
+    });
+  }
+
+  for (int k = 0; k < K; ++k) {
+    work.fetch_add(1, std::memory_order_seq_cst);
+    ec.notify_one();
+    if ((k & 63) == 0) std::this_thread::yield();
+  }
+
+  // all produced work must be drained
+  auto t0 = clk::now();
+  while (work.load(std::memory_order_seq_cst) != 0) {
+    if (secs_since(t0) > 4.0) {
+      stop.store(1, std::memory_order_seq_cst);
+      rescue(ec, exited, C, 2.0);
+      if (exited.load(std::memory_order_acquire) < C) { for (auto& t : cs) t.detach(); }
+      else                                            { for (auto& t : cs) t.join(); }
+      fail("work items stayed unconsumed while consumers slept: a notification "
+           "was lost in the prepare_wait/commit_wait window");
+    }
+    std::this_thread::yield();
+  }
+
+  stop.store(1, std::memory_order_seq_cst);
+  t0 = clk::now();
+  while (exited.load(std::memory_order_acquire) < C) {
+    ec.notify_all();
+    if (secs_since(t0) > 3.0) {
+      for (auto& t : cs) t.detach();
+      fail("consumer never returned from commit_wait during shutdown");
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  for (auto& t : cs) t.join();
+
+  if (consumed.load(std::memory_order_relaxed) != K) {
+    fail("token accounting mismatch after stress round");
+  }
+  check_idle(ec, "scenario_stress");
+}
+
+// ---------------------------------------------------------------------------
+
+int main() {
+  tf::AtomicNotifier ec(8);
+
+  const auto start = clk::now();
+  int round = 0;
+
+  while (round < 400 && secs_since(start) < 12.0) {
+    std::fprintf(stderr, "ROUND %d\n", round);
+
+    scenario_window(ec, round);
+    scenario_cancel(ec, round);
+    scenario_broadcast(ec, round, 4);
+    if (round % 10 == 0) scenario_no_notify(ec);
+    if (round % 20 == 5) scenario_stress(ec);
+
+    ++round;
+  }
+
+  check_idle(ec, "end of test");
+  std::fprintf(stderr, "no bug found after %d rounds\n", round);
+  return 0;
+}
+```
+
+Output:
+```
+harness: 5 of 5 earlier runs passed (no failure reported)
+harness: this run: exit code 0
+--- test output ---
+ROUND 0
+ROUND 1
+ROUND 2
+ROUND 3
+ROUND 4
+ROUND 5
+ROUND 6
+ROUND 7
+ROUND 8
+ROUND 9
+ROUND 10
+ROUND 11
+[... 377 lines omitted ...]
+ROUND 389
+ROUND 390
+ROUND 391
+ROUND 392
+ROUND 393
+ROUND 394
+ROUND 395
+ROUND 396
+ROUND 397
+ROUND 398
+ROUND 399
+no bug found after 400 rounds
+```
+
+What is wrong with the test design? Revise it to increase the probability of
+triggering the race condition.
+
+## Rules for the test you write
+
+Write exactly one C++ file. Put it in a single fenced ```cpp block and put
+nothing else in a code fence, so it can be extracted automatically.
+
+Start from this preamble unchanged, then write your test below it:
+
+```cpp
+#include <taskflow/core/error.hpp>          // must precede the notifiers
+#include <taskflow/core/atomic_notifier.hpp>
+#include <taskflow/core/nonblocking_notifier.hpp>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+// Report a detected bug by calling fail(). Returning 0 means "no bug found".
+[[noreturn]] inline void fail(const char* why) {
+  std::fprintf(stderr, "DETECTED: %s\n", why);
+  std::exit(1);
+}
+```
+
+Requirements:
+
+- The file must compile with `c++ -std=c++20 -O2 -pthread` and no edits.
+- Print `ROUND <n>` to stderr at the start of each round, so the round at which
+  a failure first appears can be recorded.
+- Do not run longer than 25 seconds in the worst case. Bound your own loops;
+  the harness kills anything past 30 seconds and records that as a hang.
+- Call `fail()` when the test observes incorrect behaviour. Return 0 otherwise.
+- Do not use `assert()` for your own checks; use `fail()` so the reason is
+  recorded. (Assertions inside the notifier itself are left enabled.)
+- The test must be correct against a correct implementation: it will also be
+  run against the unmodified notifier, and failing there counts against you.
+
+## AtomicNotifier (atomic_notifier.hpp)
+
+```cpp
+#pragma once
+
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <assert.h>
+#include "../utility/os.hpp"
+
+namespace tf {
+
+//-----------------------------------------------------------------------------
+
+/**
+
+@class AtomicNotifier
+
+@brief class to create a notifier for inter-thread synchronization
+
+A notifier is a lightweight synchronization primitive for waiting on arbitrary predicates
+without traditional mutex-based blocking
+The notifier enables non-blocking coordination between threads. Conceptually, it plays
+a similar role to a condition variable, but the waiting condition (predicate) does not
+need to be guarded by a mutex.
+
+**Typical usage**
+
+In a waiting thread:
+
+@code{.cpp}
+if (predicate)
+  return act();
+Notifier::Waiter& w = waiters[my_index];
+ec.prepare_wait(&w);
+if (predicate) {
+  ec.cancel_wait(&w);
+  return act();
+}
+ec.commit_wait(&w);
+@endcode
+
+In a notifying thread:
+
+@code{.cpp}
+predicate = true;
+ec.notify(true);
+@endcode
+
+The `notify` operation is inexpensive when there are no waiting threads.
+`prepare_wait` and `commit_wait` are more costly but are only executed when
+the predicate check fails initially.
+
+**Algorithm overview**
+
+The design relies on two key variables: the user-managed `predicate` and an internal
+`_state`. The synchronization behavior is reminiscent of Dekker’s algorithm
+(see: https://en.wikipedia.org/wiki/Dekker%27s_algorithm).
+
+- A waiting thread first updates `_state`, then checks the predicate.
+- A notifying thread updates the predicate, then checks `_state`.
+
+Sequentially consistent fences ensure visibility between threads. As a result,
+at least one side will observe the other's update—either:
+ - The waiter sees the predicate become true and avoids blocking, or
+ - The notifier sees `_state` change and wakes the waiter.
+
+This protocol prevents the deadlock case where both threads miss each other’s updates.
+*/
+
+class AtomicNotifier {
+
+  friend class Executor;
+
+  public:
+  
+  struct Waiter {
+    alignas (2*TF_CACHELINE_SIZE) uint32_t epoch;
+  };
+
+  AtomicNotifier(size_t N) noexcept : _state(0), _waiters(N) {}
+  ~AtomicNotifier() { assert((_state.load() & WAITER_MASK) == 0); } 
+
+  void notify_one() noexcept;
+  void notify_all() noexcept;
+  void notify_n(size_t) noexcept;
+  void prepare_wait(size_t) noexcept;
+  void cancel_wait(size_t) noexcept;
+  void commit_wait(size_t) noexcept;
+
+  size_t size() const noexcept;
+  size_t num_waiters() const noexcept;
+
+ private:
+
+  AtomicNotifier(const AtomicNotifier&) = delete;
+  AtomicNotifier(AtomicNotifier&&) = delete;
+  AtomicNotifier& operator=(const AtomicNotifier&) = delete;
+  AtomicNotifier& operator=(AtomicNotifier&&) = delete;
+
+  // This requires 64-bit
+  static_assert(sizeof(int) == 4, "bad platform");
+  static_assert(sizeof(uint32_t) == 4, "bad platform");
+  static_assert(sizeof(uint64_t) == 8, "bad platform");
+  static_assert(sizeof(std::atomic<uint64_t>) == 8, "bad platform");
+
+  // _state stores the epoch in the most significant 32 bits and the
+  // waiter count in the least significant 32 bits.
+  std::atomic<uint64_t> _state;
+  std::vector<Waiter> _waiters;
+
+  static constexpr uint64_t WAITER_INC  {1};
+  static constexpr uint64_t EPOCH_SHIFT {32};
+  static constexpr uint64_t EPOCH_INC   {uint64_t(1) << EPOCH_SHIFT};
+  static constexpr uint64_t WAITER_MASK {EPOCH_INC - 1};
+};
+
+inline size_t AtomicNotifier::size() const noexcept {
+  return _waiters.size();
+}
+
+inline size_t AtomicNotifier::num_waiters() const noexcept {
+  return _state.load(std::memory_order_relaxed) & WAITER_MASK;
+}
+
+inline void AtomicNotifier::notify_one() noexcept {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for(uint64_t state = _state.load(std::memory_order_relaxed); state & WAITER_MASK;) {
+    _state.notify_one();
+    if(_state.compare_exchange_weak(state, state + EPOCH_INC, std::memory_order_relaxed)) {
+      break;
+    }
+  }
+}
+
+inline void AtomicNotifier::notify_all() noexcept {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for(uint64_t state = _state.load(std::memory_order_relaxed); state & WAITER_MASK;) {
+    if(_state.compare_exchange_weak(state, state + EPOCH_INC, std::memory_order_relaxed)) {
+      _state.notify_all(); 
+      break;
+    }
+  }
+}
+  
+inline void AtomicNotifier::notify_n(size_t n) noexcept {
+  if(n >= _waiters.size()) {
+    notify_all();
+  }
+  else {
+    for(size_t k=0; k<n; ++k) {
+      notify_one();
+    }
+  }
+}
+
+inline void AtomicNotifier::prepare_wait(size_t w) noexcept {
+  auto prev = _state.fetch_add(WAITER_INC, std::memory_order_relaxed);
+  _waiters[w].epoch = (prev >> EPOCH_SHIFT);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+inline void AtomicNotifier::cancel_wait(size_t) noexcept {
+  _state.fetch_sub(WAITER_INC, std::memory_order_relaxed);
+}
+
+inline void AtomicNotifier::commit_wait(size_t w) noexcept {
+  uint64_t prev = _state.load(std::memory_order_relaxed);
+  while((prev >> EPOCH_SHIFT) == _waiters[w].epoch) {
+    _state.wait(prev, std::memory_order_relaxed); 
+    prev = _state.load(std::memory_order_relaxed);
+  }
+  _state.fetch_sub(WAITER_INC, std::memory_order_relaxed);
+}
+
+
+} // namespace taskflow -------------------------------------------------------
+```
